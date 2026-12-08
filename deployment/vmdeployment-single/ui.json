@@ -2,7 +2,7 @@
     "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
     "handler": "Microsoft.Azure.CreateUIDef",
     "version": "0.1.2-preview",
-    "currentVersion": "1.6.0.0",
+    "currentVersion": "1.7.0.0",
     "parameters": {
         "config": {
             "isWizard": true
@@ -836,7 +836,8 @@
                                 "name": "idleHibernate",
                                 "label": "Hibernate Idle Virtual Machines",
                                 "type": "Microsoft.Common.DropDown",
-                                "defaultValue": "Disabled",
+                                "defaultValue": "Enabled",
+                                "visible": false,
                                 "multiLine": true,
                                 "constraints": {
                                     "allowedValues": [
@@ -859,7 +860,7 @@
                                 "name": "rdpPublish",
                                 "label": "Publish RDP access for these VMs",
                                 "type": "Microsoft.Common.DropDown",
-                                "defaultValue": "No",
+                                "defaultValue": "Yes",
                                 "constraints": {
                                     "allowedValues": [
                                         {
@@ -875,7 +876,7 @@
                                     ],
                                     "required": true
                                 },
-                                "visible": true,
+                                "visible": false,
                                 "toolTip": "Yes hands these machines to the RDP publishing automation, which reads the RdpPublish tag, and builds them with no public IP address of their own - so there is no direct DNS name to connect to. No gives each machine a public IP address and DNS name for direct access. Neither setting changes the network security group - RDP is open to the internet for all lab machines by design."
                             },
                             {
@@ -939,9 +940,9 @@
             "courseStartDate": "[steps('tags').mngTagsConfig.courseDate]",
             "courseEndDay": "[steps('tags').mngTagsConfig.courseEndDay]",
             "startupSchedule": "[steps('tags').mngTagsConfig.schedule]",
-            "idleHibernate": "[steps('tags').mngTagsConfig.idleHibernate]",
+            "idleHibernate": "[coalesce(steps('tags').mngTagsConfig.idleHibernate, 'Enabled')]",
             "resourceGroupCleanup": "[steps('tags').mngTagsConfig.resourceGroupCleanup]",
-            "rdpPublish": "[steps('tags').mngTagsConfig.rdpPublish]"
+            "rdpPublish": "[coalesce(steps('tags').mngTagsConfig.rdpPublish, 'Yes')]"
         }
     }
 }

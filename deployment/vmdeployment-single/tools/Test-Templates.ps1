@@ -57,6 +57,12 @@
          one object, so a fix applied to one route and not the other is caught here
          rather than by a machine that never gets its role.
 
+     23. The runbook in automation/ still assigns the same role under the same tag, scoped
+         to the one machine, still checks before it assigns, still reads its subscription
+         from the Automation variable, and still records that it runs on PowerShell 5.1.
+         It is the live route, and it is the only file here that is not JSON, so nothing
+         else looks at it.
+
     The original two-template folder has twelve checks. Three of them existed only to detect
     drift between serverMain and desktopMain - the rwkeyVault map agreeing, the outputs
     agreeing, both mains pointing at the same module ref. They are gone here because there
@@ -648,7 +654,7 @@ if ($vmModule) {
             Add-Failure "main.json: DeployVm does not pass idleHibernateRoleDefinitionId to windowsVm.json, so no role is ever assigned"
         }
         if (-not $mainForIdentity.parameters.idleHibernateRoleDefinitionId.defaultValue) {
-            Add-Warning "main.json: idleHibernateRoleDefinitionId has an empty default, so this template creates no role assignment. That is correct as of 25.11.2026 - the coach role has no roleAssignments/write, and the role is assigned by the deployIfNotExists policy in policy/ instead. It must STAY empty while that policy is enforced, or the two collide with RoleAssignmentExists. See policy/README.md"
+            Add-Warning "main.json: idleHibernateRoleDefinitionId has an empty default, so this template creates no role assignment. That is correct as of 07.12.2026 - the coach role has no roleAssignments/write, and the role is assigned by the Automation runbook in automation/ instead, when the machine is created. It must STAY empty while anything else makes that assignment, or the two collide with RoleAssignmentExists. See automation/README.md"
         }
     }
 }
@@ -676,8 +682,16 @@ if ($vmModule -and $mainForIdle) {
                 Add-Failure "main.json: idleHibernate does not allow '$v' - the UI offers Enabled and Disabled, so the deployment would reject what a coach picked"
             }
         }
-        if ($idleParam.defaultValue -ne 'Disabled') {
-            Add-Failure "main.json: idleHibernate defaults to '$($idleParam.defaultValue)' rather than Disabled, so a CLI deployment would turn idle hibernation on without being asked"
+        if ($idleParam.defaultValue -ne 'Enabled') {
+            Add-Failure "main.json: idleHibernate defaults to '$($idleParam.defaultValue)' rather than Enabled. Since 08.12.2026 the UI no longer asks, so the default is the only thing that decides it and every lab machine is meant to hibernate when idle"
+        }
+
+        $rdpParam = $mainForIdle.parameters.rdpPublish
+        if (-not $rdpParam) {
+            Add-Failure "main.json: no rdpPublish parameter - the public IP gate reads it, so the deployment would not build"
+        }
+        elseif ($rdpParam.defaultValue -ne 'Yes') {
+            Add-Failure "main.json: rdpPublish defaults to '$($rdpParam.defaultValue)' rather than Yes. Since 08.12.2026 the UI no longer asks, so the default is the only thing that decides it and no lab machine is meant to get a public IP address"
         }
     }
 
@@ -749,16 +763,40 @@ if ($vmModule -and $mainForIdle) {
         $uiIdleControl = [regex]::Match($uiIdleJson,
             '"name"\s*:\s*"idleHibernate".*?"toolTip"', 'Singleline')
         if ($uiIdleControl.Success) {
-            if ($uiIdleControl.Value -match '"visible"\s*:\s*false') {
-                Add-Failure "$($uiForIdle.Name): the idleHibernate control is hidden, so the option a coach is meant to configure is invisible"
+            if ($uiIdleControl.Value -notmatch '"visible"\s*:\s*false') {
+                Add-Failure "$($uiForIdle.Name): the idleHibernate control is visible again. Since 08.12.2026 it is hidden on purpose - idle hibernation is not a coach decision any more, and showing the dropdown would let one turn it off"
             }
             foreach ($v in @('Enabled', 'Disabled')) {
                 if ($uiIdleControl.Value -notmatch "\`"value\`"\s*:\s*\`"$v\`"") {
                     Add-Failure "$($uiForIdle.Name): the idleHibernate dropdown does not offer the value '$v', which main.json allows"
                 }
             }
-            if ($uiIdleControl.Value -notmatch '"defaultValue"\s*:\s*"Disabled"') {
-                Add-Failure "$($uiForIdle.Name): the idleHibernate dropdown does not default to Disabled"
+            if ($uiIdleControl.Value -notmatch '"defaultValue"\s*:\s*"Enabled"') {
+                Add-Failure "$($uiForIdle.Name): the idleHibernate dropdown does not default to Enabled. The control is hidden, so its default is the value the deployment receives"
+            }
+        }
+
+        # and the same for rdpPublish, hidden since 08.12.2026
+        $uiRdpControl = [regex]::Match($uiIdleJson,
+            '"name"\s*:\s*"rdpPublish".*?"toolTip"', 'Singleline')
+        if ($uiRdpControl.Success) {
+            if ($uiRdpControl.Value -notmatch '"visible"\s*:\s*false') {
+                Add-Failure "$($uiForIdle.Name): the rdpPublish control is visible again. Since 08.12.2026 it is hidden on purpose - every lab machine goes through the RDP publishing automation, and picking No would build public IP addresses that nothing expects"
+            }
+            if ($uiRdpControl.Value -notmatch '"defaultValue"\s*:\s*"Yes"') {
+                Add-Failure "$($uiForIdle.Name): the rdpPublish dropdown does not default to Yes. The control is hidden, so its default is the value the deployment receives"
+            }
+        }
+
+        # A hidden dropdown's value is its default, but an empty one would reach main.json
+        # and fail against allowedValues, so both outputs carry the intended value as a
+        # coalesce fallback. Unhiding a control still honours what a coach picks.
+        if ($uiOutputs) {
+            foreach ($pair in @(@{ n = 'idleHibernate'; v = 'Enabled' }, @{ n = 'rdpPublish'; v = 'Yes' })) {
+                $expr = [string]$uiOutputs.($pair.n)
+                if ($expr -and $expr -notmatch "coalesce\(.*,\s*'$($pair.v)'\)") {
+                    Add-Failure "$($uiForIdle.Name): the $($pair.n) output does not fall back to '$($pair.v)'. Its control is hidden, so nothing else guarantees a value reaches main.json"
+                }
             }
         }
     }
@@ -1071,6 +1109,15 @@ if (Test-Path -LiteralPath $policyDir) {
                 Add-Failure 'policy/idleHibernateRoleAssignment.portal.json: its parameters are not the same as idleHibernateRoleAssignment.params.json - regenerate the portal file from the other two'
             }
 
+            # The effect is a literal on purpose. Parameterised, it has to be resolved before
+            # the policy can be classified as remediable, and a definition saved without its
+            # parameters block classifies as not remediable - which the portal reports as
+            # "This policy does not support remediation tasks", surviving any number of
+            # recreated assignments. 26.11.2026.
+            if ($polRules.then.effect -cne 'deployIfNotExists') {
+                Add-Failure "policy/idleHibernateRoleAssignment.rules.json: the effect is '$($polRules.then.effect)', not the literal deployIfNotExists. A parameterised effect has to be resolved before Azure Policy will classify the policy as remediable, and remediation tasks are then refused - see policy/README.md"
+            }
+
             # The remediation identity has to be told what it may do, or the deployment fails.
             if (-not $polRules.then.details.roleDefinitionIds) {
                 Add-Failure 'policy/idleHibernateRoleAssignment.rules.json: no roleDefinitionIds, so the remediation identity gets no permission and every deployIfNotExists deployment fails'
@@ -1088,6 +1135,95 @@ if (Test-Path -LiteralPath $policyDir) {
         }
     }
 }
+# ------------------- 23. the runbook in automation/ still assigns the same thing
+#
+# The runbook is the live route from 07.12.2026. It is not JSON, so none of the checks
+# above look at it. What has to hold is that it keeps assigning the same role under the
+# same tag, scoped to the one machine, that it still checks before assigning, and that
+# it stays on PowerShell 5.1 - a PowerShell 7 runbook started from a webhook corrupts
+# its own input, and Event Grid starts this one from a webhook.
+
+$automationDir = Join-Path $root 'automation'
+$runbookPath   = Join-Path $automationDir 'Set-IdleHibernateRoleAssignment.ps1'
+$autoReadme    = Join-Path $automationDir 'README.md'
+
+if (Test-Path -LiteralPath $automationDir) {
+
+    if (-not (Test-Path -LiteralPath $runbookPath)) {
+        Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 is missing. It is the live route for the self-hibernate role assignment - see automation/README.md'
+    }
+    elseif (-not (Test-Path -LiteralPath $autoReadme)) {
+        Add-Failure 'automation/README.md is missing. The runbook is not usable without the Automation account, the identity, the webhook and the Event Grid steps it documents'
+    }
+    else {
+        $runbook = Get-Content -LiteralPath $runbookPath -Raw
+
+        $parseErrors = $null
+        [void] [System.Management.Automation.Language.Parser]::ParseInput($runbook, [ref] $null, [ref] $parseErrors)
+        if ($parseErrors -and $parseErrors.Count -gt 0) {
+            Add-Failure "automation/Set-IdleHibernateRoleAssignment.ps1 does not parse as PowerShell: $($parseErrors[0].Message)"
+        }
+
+        # the role it assigns is the one the policy route named
+        $polParamsForRunbook = Join-Path $policyDir 'idleHibernateRoleAssignment.params.json'
+        if (Test-Path -LiteralPath $polParamsForRunbook) {
+            try {
+                $polParamsDoc = Get-Content -LiteralPath $polParamsForRunbook -Raw | ConvertFrom-Json
+                $roleGuid     = $polParamsDoc.roleDefinitionGuid.defaultValue
+                if ($roleGuid -and ($runbook -notmatch [regex]::Escape($roleGuid))) {
+                    Add-Failure "automation/Set-IdleHibernateRoleAssignment.ps1 does not name the role $roleGuid that policy/idleHibernateRoleAssignment.params.json defaults to, so the two routes would assign different roles to the same machines"
+                }
+            }
+            catch {
+                Add-Failure "policy/idleHibernateRoleAssignment.params.json could not be read while checking the runbook - $($_.Exception.Message)"
+            }
+        }
+
+        if ($runbook -notmatch 'IdleHibernate') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 no longer names the IdleHibernate tag, so it would assign the self-hibernate role to every machine it is woken for'
+        }
+
+        if ($runbook -notmatch 'SystemAssigned') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 no longer tests for a system-assigned identity, so it would try to assign a role to a machine with no principal'
+        }
+
+        if ($runbook -notmatch 'New-AzRoleAssignment') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 does not call New-AzRoleAssignment, so it assigns nothing'
+        }
+
+        if ($runbook -notmatch 'Get-AzRoleAssignment') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 does not read the existing role assignments first. CreatedOrUpdated fires on every update to a machine, so without that check every run would attempt a duplicate assignment and fail'
+        }
+
+        if ($runbook -notmatch '\$_\.Scope') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 does not compare the scope of the assignments it finds. Get-AzRoleAssignment at a machine also returns the assignments inherited from the resource group, the subscription and the management group, so without that comparison an unrelated inherited assignment reads as the one it was looking for - see automation/README.md'
+        }
+
+        if ($runbook -notmatch 'PowerShell 5\.1') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 no longer records that it runs on PowerShell 5.1. A PowerShell 7 runbook started from a webhook converts its own input to invalid JSON, and Event Grid starts this one from a webhook, so the runtime version is not a free choice'
+        }
+
+        if ($runbook -notmatch 'Get-AutomationVariable\s+-Name\s+\$SubscriptionVariableName') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 no longer reads the subscription from an Automation variable. The tenant holds several subscriptions, so Connect-AzAccount -Identity on its own picks the first one it is handed and warns on every job'
+        }
+
+        if ($runbook -notmatch 'SubscriptionVariableName') {
+            Add-Failure 'automation/Set-IdleHibernateRoleAssignment.ps1 has lost its SubscriptionVariableName parameter, which names the Automation variable holding the subscription ID'
+        }
+
+        $autoReadmeText = Get-Content -LiteralPath $autoReadme -Raw
+        if ($autoReadmeText -notmatch 'SubscriptionId') {
+            Add-Failure 'automation/README.md no longer tells anyone to create the SubscriptionId variable on the Automation account, which the runbook reads to decide which subscription to sign in against'
+        }
+        if ($autoReadmeText -notmatch '5\.1') {
+            Add-Failure 'automation/README.md does not say which runtime version to create the runbook with. It has to be PowerShell 5.1, because a 7.x runbook mangles webhook input'
+        }
+        if ($autoReadmeText -notmatch 'Role Based Access Control Administrator') {
+            Add-Failure 'automation/README.md no longer names the role the Automation identity needs. Without Role Based Access Control Administrator at the scope where machines are built, every run fails on the assignment'
+        }
+    }
+}
+
 # ----------------------------------------------------------------------- report
 Write-Host ''
 if ($warnings.Count -gt 0) {

@@ -1,6 +1,6 @@
 {
     "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
-    "contentVersion": "1.14.0.0",
+    "contentVersion": "1.15.0.0",
     "parameters": {
         "vmPlatform": {
             "type": "string",
@@ -326,13 +326,13 @@
         },
         "idleHibernate": {
             "type": "string",
-            "defaultValue": "Disabled",
+            "defaultValue": "Enabled",
             "allowedValues": [
                 "Enabled",
                 "Disabled"
             ],
             "metadata": {
-                "description": "Enabled hibernates a virtual machine after a period of inactivity. It sets the IdleHibernate tag and installs the idle hibernation VM application on every machine. Defaults to Disabled."
+                "description": "Enabled hibernates a virtual machine after a period of inactivity. It sets the IdleHibernate tag and installs the idle hibernation VM application on every machine. DEFAULTS TO ENABLED AND THE UI NO LONGER ASKS - the control is still in ui.json but hidden, so every lab machine is built for idle hibernation and a coach cannot turn it off. Disabled is still accepted for a deployment run from the CLI. Changed 08.12.2026; see README.md."
             }
         },
         "idleHibernateAppName": {
@@ -358,13 +358,13 @@
         },
         "rdpPublish": {
             "type": "string",
-            "defaultValue": "No",
+            "defaultValue": "Yes",
             "allowedValues": [
                 "Yes",
                 "No"
             ],
             "metadata": {
-                "description": "Yes publishes RDP through the external RDP publishing automation, which reads the RdpPublish tag, and the virtual machines are built with no public IP address. No gives every virtual machine a public IP address with a DNS label so a coach can connect directly. Either way the network security group allows RDP from any address by design."
+                "description": "Yes publishes RDP through the external RDP publishing automation, which reads the RdpPublish tag, and the virtual machines are built with no public IP address. No gives every virtual machine a public IP address with a DNS label so a coach can connect directly. DEFAULTS TO YES AND THE UI NO LONGER ASKS - the control is still in ui.json but hidden, so no lab machine gets a public IP address and there is no DNS name to connect to directly. No is still accepted for a deployment run from the CLI. Either way the network security group allows RDP from any address by design. Changed 08.12.2026; see README.md."
             }
         },
         "resourceGroupCleanup": {
