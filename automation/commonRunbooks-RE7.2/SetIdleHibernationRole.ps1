@@ -1,4 +1,6 @@
 <#
+.version 1.1.0
+.AUTHOR Chris Langford
 .SYNOPSIS
     Assigns the "VM Idle Self Hibernate" custom role to a virtual machine's own
     system-assigned managed identity, scoped to that one machine.
@@ -37,6 +39,12 @@
 .PARAMETER TagValue
     The tag that opts a machine in. Defaults to IdleHibernate = Enabled.
 
+.PARAMETER SubscriptionVariableName
+    The name of an Automation account variable holding the subscription ID to sign in
+    against. Defaults to SubscriptionId. The tenant has more than one subscription, so
+    without this Connect-AzAccount -Identity picks the first one it is handed and warns
+    about it. Set the variable to '' or pass '' here to accept whatever it picks.
+
 .NOTES
     The machine never assigns itself this role. That would need the machine's own identity
     to hold Microsoft.Authorization/roleAssignments/write, which is a worse privilege
@@ -58,7 +66,10 @@ param(
     [string] $TagName = 'IdleHibernate',
 
     [Parameter(Mandatory = $false)]
-    [string] $TagValue = 'Enabled'
+    [string] $TagValue = 'Enabled',
+
+    [Parameter(Mandatory = $false)]
+    [string] $SubscriptionVariableName = 'SubscriptionId'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -137,9 +148,49 @@ if ($resourceIds.Count -eq 0) {
 # 2. Sign in as the Automation account's own identity.
 # ---------------------------------------------------------------------------
 
+# The subscription comes from an Automation account variable rather than from whichever
+# one Connect-AzAccount happens to choose. The tenant holds several, and the identity can
+# be granted on more than one, so the default choice is "the first one" and it says so in
+# a warning. Each machine's own subscription is still set from its resource ID in step 3;
+# this only fixes the context the run starts in.
+$subscriptionFromVariable = $null
+
+if ($SubscriptionVariableName) {
+    if (Get-Command -Name Get-AutomationVariable -ErrorAction SilentlyContinue) {
+        try {
+            $subscriptionFromVariable = Get-AutomationVariable -Name $SubscriptionVariableName
+        }
+        catch {
+            Write-Warning "Could not read the Automation variable '$SubscriptionVariableName': $($_.Exception.Message)"
+        }
+    }
+    else {
+        # Running outside the Automation sandbox, where that cmdlet does not exist.
+        Write-Output 'Get-AutomationVariable is unavailable, so no subscription variable was read.'
+    }
+
+    if ($subscriptionFromVariable) {
+        $subscriptionFromVariable = $subscriptionFromVariable.ToString().Trim()
+    }
+
+    if (-not $subscriptionFromVariable) {
+        Write-Warning "The Automation variable '$SubscriptionVariableName' is missing or empty. Signing in without naming a subscription; Connect-AzAccount will pick one and warn about it."
+    }
+    elseif ($subscriptionFromVariable -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+        throw "The Automation variable '$SubscriptionVariableName' is '$subscriptionFromVariable', which is not a subscription GUID."
+    }
+}
+
 Write-Output 'Signing in with the Automation account system-assigned identity.'
 $null = Disable-AzContextAutosave -Scope Process
-$null = Connect-AzAccount -Identity
+
+if ($subscriptionFromVariable) {
+    Write-Output "Subscription $subscriptionFromVariable, from the Automation variable '$SubscriptionVariableName'."
+    $null = Connect-AzAccount -Identity -Subscription $subscriptionFromVariable
+}
+else {
+    $null = Connect-AzAccount -Identity
+}
 
 # ---------------------------------------------------------------------------
 # 3. One machine at a time.
